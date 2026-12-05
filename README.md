@@ -1,36 +1,31 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Organízate
 
-## Getting Started
+Aplicación web privada para que estudios jurídicos en Perú organicen personas, expedientes y documentos que están autorizados a tratar. **No** accede al CEJ ni a sistemas del Poder Judicial.
 
-First, run the development server:
+> Proyecto en desarrollo. No usar con datos personales reales hasta completar la revisión de seguridad y legal (ver `docs/SECURITY.md`).
 
+## Requisitos
+- Node.js 22, npm
+- MySQL 8.4+
+
+## Puesta en marcha local
 ```bash
+npm install                          # genera también el cliente Prisma
+cp .env.example .env                 # completar claves (ver comentarios del archivo)
+sudo bash scripts/setup_local_mysql.sh
+npm run db:migrate
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Scripts
+| Script | Uso |
+|---|---|
+| `npm run dev` / `build` / `start` | Next.js |
+| `npm run lint` / `typecheck` | Calidad |
+| `npm test` / `test:integration` / `test:e2e` | Pruebas unitarias / MySQL / Playwright |
+| `npm run db:migrate` / `db:deploy` / `db:seed` / `db:studio` / `db:test:prepare` | Base de datos |
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Documentación
+`docs/ARCHITECTURE.md`, `docs/DATA_MODEL.md`, `docs/PERMISSIONS.md`, `docs/SECURITY.md`, `docs/DECISIONS.md`, `docs/IMPLEMENTATION_STATUS.md`.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Convención: nombres en inglés y snake_case; componentes y tipos en Pascal_Snake (ver ADR-002).
