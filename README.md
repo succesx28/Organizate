@@ -6,13 +6,13 @@ Aplicación web privada para que estudios jurídicos en Perú organicen personas
 
 ## Requisitos
 - Node.js 22, npm
-- MySQL 8.4+
+- MySQL 8.x o MariaDB 10.4+ (en desarrollo se usa el MariaDB de XAMPP)
 
 ## Puesta en marcha local
 ```bash
 npm install                          # genera también el cliente Prisma
 cp .env.example .env                 # completar claves (ver comentarios del archivo)
-sudo bash scripts/setup_local_mysql.sh
+MYSQL_ADMIN_HOST=127.0.0.1 bash scripts/setup_local_mysql.sh   # XAMPP: root sin contraseña
 npm run db:migrate
 npm run dev
 ```

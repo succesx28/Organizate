@@ -1,0 +1,394 @@
+// Prisma schema — organizate
+//
+// Conventions (see docs/DECISIONS.md, ADR-002):
+//   * Models, fields and enums use English snake_case.
+//   * Every business table carries `law_firm_id`. Tables referenced from other
+//     tenant tables expose `@@unique([id, law_firm_id])` so relations can use
+//     COMPOSITE foreign keys: the database itself rejects links between rows
+//     that belong to different law firms (MySQL has no row level security).
+//   * Timestamps are stored in UTC with millisecond precision.
+//   * Sensitive personal fields are stored only as ciphertext (`*_ciphertext`,
+//     AES-256-GCM, see src/lib/encryption). Never add plaintext copies.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Authentication (Better Auth). Field names are mapped in src/lib/auth/auth.ts.
+// ─────────────────────────────────────────────────────────────────────────────
+
+model user {
+  id             String   @id @db.Char(36)
+  name           String   @db.VarChar(120)
+  email          String   @unique @db.VarChar(254)
+  email_verified Boolean  @default(false)
+  image          String?  @db.VarChar(500)
+  created_at     DateTime @default(now()) @db.DateTime(3)
+  updated_at     DateTime @updatedAt @db.DateTime(3)
+
+  sessions    session[]
+  accounts    account[]
+  memberships law_firm_member[]
+}
+
+model session {
+  id                 String   @id @db.Char(36)
+  user_id            String   @db.Char(36)
+  token              String   @unique @db.VarChar(255)
+  expires_at         DateTime @db.DateTime(3)
+  ip_address         String?  @db.VarChar(64)
+  user_agent         String?  @db.VarChar(500)
+  /// Law firm selected by the user. ALWAYS re-validated against an active
+  /// membership before use; never trusted on its own.
+  active_law_firm_id String?  @db.Char(36)
+  created_at         DateTime @default(now()) @db.DateTime(3)
+  updated_at         DateTime @updatedAt @db.DateTime(3)
+
+  user user @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+}
+
+model account {
+  id                       String    @id @db.Char(36)
+  user_id                  String    @db.Char(36)
+  account_id               String    @db.VarChar(255)
+  provider_id              String    @db.VarChar(64)
+  access_token             String?   @db.Text
+  refresh_token            String?   @db.Text
+  id_token                 String?   @db.Text
+  access_token_expires_at  DateTime? @db.DateTime(3)
+  refresh_token_expires_at DateTime? @db.DateTime(3)
+  scope                    String?   @db.VarChar(500)
+  /// Password hash produced by Better Auth (never plaintext).
+  password                 String?   @db.VarChar(255)
+  created_at               DateTime  @default(now()) @db.DateTime(3)
+  updated_at               DateTime  @updatedAt @db.DateTime(3)
+
+  user user @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+}
+
+model verification {
+  id         String   @id @db.Char(36)
+  identifier String   @db.VarChar(255)
+  value      String   @db.Text
+  expires_at DateTime @db.DateTime(3)
+  created_at DateTime @default(now()) @db.DateTime(3)
+  updated_at DateTime @updatedAt @db.DateTime(3)
+
+  @@index([identifier])
+}
+
+model rate_limit {
+  id           String @id @db.Char(36)
+  key          String @unique @db.VarChar(255)
+  count        Int
+  last_request BigInt
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tenancy
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum member_role {
+  admin
+  lawyer
+  assistant
+  read_only
+}
+
+enum member_status {
+  invited
+  active
+  disabled
+}
+
+model law_firm {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  name       String   @db.VarChar(160)
+  time_zone  String   @default("America/Lima") @db.VarChar(64)
+  created_at DateTime @default(now()) @db.DateTime(3)
+  updated_at DateTime @updatedAt @db.DateTime(3)
+
+  members     law_firm_member[]
+  persons     person[]
+  legal_cases legal_case[]
+  tags        tag[]
+  documents   document[]
+  audit_logs  audit_log[]
+}
+
+model law_firm_member {
+  id          String        @id @default(uuid(7)) @db.Char(36)
+  law_firm_id String        @db.Char(36)
+  user_id     String        @db.Char(36)
+  role        member_role
+  status      member_status @default(active)
+  created_at  DateTime      @default(now()) @db.DateTime(3)
+  updated_at  DateTime      @updatedAt @db.DateTime(3)
+
+  law_firm             law_firm                     @relation(fields: [law_firm_id], references: [id], onDelete: Restrict)
+  user                 user                         @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  permission_overrides member_permission_override[]
+
+  @@unique([law_firm_id, user_id])
+  @@unique([id, law_firm_id])
+  @@index([user_id])
+}
+
+/// Per-member exception to the role matrix (docs/PERMISSIONS.md), e.g. an
+/// assistant allowed to create cases. Managed only by admins and audited.
+model member_permission_override {
+  id          String   @id @default(uuid(7)) @db.Char(36)
+  law_firm_id String   @db.Char(36)
+  member_id   String   @db.Char(36)
+  permission  String   @db.VarChar(64)
+  granted     Boolean
+  created_at  DateTime @default(now()) @db.DateTime(3)
+
+  member law_firm_member @relation(fields: [member_id, law_firm_id], references: [id, law_firm_id], onDelete: Cascade)
+
+  @@unique([member_id, permission])
+  @@index([law_firm_id])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Persons
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum document_type {
+  dni
+  ce
+  passport
+  other
+}
+
+model person {
+  id                             String        @id @default(uuid(7)) @db.Char(36)
+  law_firm_id                    String        @db.Char(36)
+  first_name                     String        @db.VarChar(120)
+  last_name                      String        @db.VarChar(120)
+  second_last_name               String?       @db.VarChar(120)
+  /// Normalized "first last second" (lowercase, single spaces) for search.
+  search_name                    String        @db.VarChar(380)
+  document_type                  document_type
+  /// AES-256-GCM ciphertext `v1:<key_id>:<iv>:<tag>:<data>`.
+  document_number_ciphertext     String        @db.Text
+  /// HMAC-SHA256(LOOKUP_HMAC_KEY, law_firm_id|document_type|normalized number), hex.
+  document_number_lookup_hash    String        @db.Char(64)
+  /// Last 2 characters, stored to render a masked value (`******34`) without decrypting.
+  document_number_suffix         String        @db.VarChar(2)
+  birth_date_ciphertext          String?       @db.Text
+  document_issue_date_ciphertext String?       @db.Text
+  address_ciphertext             String?       @db.Text
+  phone_ciphertext               String?       @db.Text
+  email_ciphertext               String?       @db.Text
+  notes                          String?       @db.Text
+  created_by_user_id             String        @db.Char(36)
+  created_at                     DateTime      @default(now()) @db.DateTime(3)
+  updated_at                     DateTime      @updatedAt @db.DateTime(3)
+  archived_at                    DateTime?     @db.DateTime(3)
+
+  law_firm       law_firm           @relation(fields: [law_firm_id], references: [id], onDelete: Restrict)
+  participations case_participant[]
+  tags           person_tag[]
+  documents      document[]
+
+  @@unique([id, law_firm_id])
+  @@unique([law_firm_id, document_type, document_number_lookup_hash])
+  @@index([law_firm_id, last_name, first_name])
+  @@index([law_firm_id, search_name])
+  @@index([law_firm_id, archived_at, updated_at])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Cases ("case" is a reserved SQL word, hence legal_case)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Extend only by adding values (additive migration) so history stays valid.
+enum case_status {
+  active
+  monitoring
+  suspended
+  concluded
+  archived
+}
+
+model legal_case {
+  id                     String      @id @default(uuid(7)) @db.Char(36)
+  law_firm_id            String      @db.Char(36)
+  case_number            String      @db.VarChar(80)
+  /// Uppercase, without spaces, used for duplicate warnings and exact search.
+  case_number_normalized String      @db.VarChar(80)
+  judicial_district      String?     @db.VarChar(120)
+  court                  String?     @db.VarChar(200)
+  specialty              String?     @db.VarChar(120)
+  subject                String?     @db.VarChar(200)
+  status                 case_status @default(active)
+  description            String?     @db.VarChar(500)
+  /// Free text written by the lawyer (max length enforced in Zod).
+  context                String?     @db.Text
+  started_on             DateTime?   @db.Date
+  created_by_user_id     String      @db.Char(36)
+  created_at             DateTime    @default(now()) @db.DateTime(3)
+  updated_at             DateTime    @updatedAt @db.DateTime(3)
+  archived_at            DateTime?   @db.DateTime(3)
+
+  law_firm     law_firm           @relation(fields: [law_firm_id], references: [id], onDelete: Restrict)
+  participants case_participant[]
+  tags         case_tag[]
+  documents    document[]
+
+  @@unique([id, law_firm_id])
+  @@index([law_firm_id, case_number_normalized])
+  @@index([law_firm_id, status, updated_at])
+  @@fulltext([case_number, subject, description, context])
+}
+
+enum participant_role {
+  plaintiff
+  defendant
+  complainant
+  reported_party
+  aggrieved
+  investigated
+  charged
+  accused
+  third_party
+  representative
+  other
+}
+
+model case_participant {
+  id          String           @id @default(uuid(7)) @db.Char(36)
+  law_firm_id String           @db.Char(36)
+  case_id     String           @db.Char(36)
+  person_id   String           @db.Char(36)
+  role        participant_role
+  notes       String?          @db.VarChar(1000)
+  created_at  DateTime         @default(now()) @db.DateTime(3)
+  updated_at  DateTime         @updatedAt @db.DateTime(3)
+
+  // Composite FKs: person and case must belong to the same law firm.
+  legal_case legal_case @relation(fields: [case_id, law_firm_id], references: [id, law_firm_id], onDelete: Cascade)
+  person     person     @relation(fields: [person_id, law_firm_id], references: [id, law_firm_id], onDelete: Restrict)
+
+  @@unique([case_id, person_id, role])
+  @@index([law_firm_id, person_id])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Documents (implemented in Phase 7; table defined now to fix relations)
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum document_kind {
+  identity_document
+  lawsuit
+  criminal_complaint
+  resolution
+  notification
+  contract
+  brief
+  other
+}
+
+model document {
+  id                  String        @id @default(uuid(7)) @db.Char(36)
+  law_firm_id         String        @db.Char(36)
+  case_id             String?       @db.Char(36)
+  person_id           String?       @db.Char(36)
+  uploaded_by_user_id String        @db.Char(36)
+  name                String        @db.VarChar(200)
+  kind                document_kind
+  description         String?       @db.VarChar(1000)
+  document_date       DateTime?     @db.Date
+  /// Random internal object key. Never exposed to clients.
+  storage_key         String        @unique @db.VarChar(200)
+  mime_type           String        @db.VarChar(100)
+  size_bytes          Int
+  checksum_sha256     String        @db.Char(64)
+  created_at          DateTime      @default(now()) @db.DateTime(3)
+  updated_at          DateTime      @updatedAt @db.DateTime(3)
+  deleted_at          DateTime?     @db.DateTime(3)
+
+  law_firm   law_firm    @relation(fields: [law_firm_id], references: [id], onDelete: Restrict)
+  legal_case legal_case? @relation(fields: [case_id, law_firm_id], references: [id, law_firm_id], onDelete: Restrict)
+  person     person?     @relation(fields: [person_id, law_firm_id], references: [id, law_firm_id], onDelete: Restrict)
+
+  @@index([law_firm_id, deleted_at, created_at])
+  @@index([law_firm_id, case_id])
+  @@index([law_firm_id, person_id])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tags
+// ─────────────────────────────────────────────────────────────────────────────
+
+model tag {
+  id          String   @id @default(uuid(7)) @db.Char(36)
+  law_firm_id String   @db.Char(36)
+  name        String   @db.VarChar(60)
+  color       String   @default("gray") @db.VarChar(20)
+  created_at  DateTime @default(now()) @db.DateTime(3)
+
+  law_firm law_firm     @relation(fields: [law_firm_id], references: [id], onDelete: Restrict)
+  persons  person_tag[]
+  cases    case_tag[]
+
+  @@unique([law_firm_id, name])
+  @@unique([id, law_firm_id])
+}
+
+model person_tag {
+  person_id   String @db.Char(36)
+  tag_id      String @db.Char(36)
+  law_firm_id String @db.Char(36)
+
+  person person @relation(fields: [person_id, law_firm_id], references: [id, law_firm_id], onDelete: Cascade)
+  tag    tag    @relation(fields: [tag_id, law_firm_id], references: [id, law_firm_id], onDelete: Cascade)
+
+  @@id([person_id, tag_id])
+  @@index([law_firm_id, tag_id])
+}
+
+model case_tag {
+  case_id     String @db.Char(36)
+  tag_id      String @db.Char(36)
+  law_firm_id String @db.Char(36)
+
+  legal_case legal_case @relation(fields: [case_id, law_firm_id], references: [id, law_firm_id], onDelete: Cascade)
+  tag        tag        @relation(fields: [tag_id, law_firm_id], references: [id, law_firm_id], onDelete: Cascade)
+
+  @@id([case_id, tag_id])
+  @@index([law_firm_id, tag_id])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Audit
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Append-only. `metadata` must NEVER contain document numbers, dates of
+/// birth, contact data, document contents or search queries.
+model audit_log {
+  id          String   @id @default(uuid(7)) @db.Char(36)
+  law_firm_id String   @db.Char(36)
+  user_id     String?  @db.Char(36)
+  action      String   @db.VarChar(64)
+  entity_type String   @db.VarChar(32)
+  entity_id   String?  @db.Char(36)
+  metadata    Json?
+  created_at  DateTime @default(now()) @db.DateTime(3)
+
+  law_firm law_firm @relation(fields: [law_firm_id], references: [id], onDelete: Restrict)
+
+  @@index([law_firm_id, created_at])
+  @@index([law_firm_id, entity_type, entity_id])
+}
